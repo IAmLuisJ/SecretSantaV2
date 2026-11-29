@@ -86,6 +86,27 @@ export async function inspectPhoto(file: File): Promise<string> {
   return type;
 }
 
+function wishFields(form: FormData): [string, string, string] {
+  return [field(form, "name", 140, true), field(form, "description", 1000), productUrl(field(form, "url", 2048))];
+}
+
+function selectedPhoto(form: FormData): File | null {
+  const photo = form.get("photo");
+  return photo instanceof File && (photo.name || photo.size) ? photo : null;
+}
+
+async function uploadPhoto(env: Env, photo: File, key: string): Promise<string> {
+  const type = await inspectPhoto(photo);
+  await env.DB.prepare("INSERT INTO photo_cleanup (photo_key, due_at) VALUES (?, ?)")
+    .bind(key, Date.now() + 30 * 60 * 1000).run();
+  try {
+    await env.PHOTOS.put(key, photo.stream(), { httpMetadata: { contentType: type } });
+  } catch {
+    throw new GiftError("The photo upload failed. Choose the photo and try again.");
+  }
+  return key;
+}
+
 const latestRecipient = (viewerId: "?" | "m.id") => `
   SELECT a.recipient_id
   FROM memberships viewer
@@ -110,10 +131,13 @@ type ItemRow = Pick<GiftItem, "id" | "name" | "description" | "url"> & {
 };
 
 function giftItem(row: ItemRow, canManage = false, hidePurchase = false): GiftItem {
+  // Replacements append a version to the storage key so the browser reloads the image.
+  const photoVersion = row.photo_key?.split("/")[2];
+  const photoUrl = `/photos/${row.id}${photoVersion ? `?v=${encodeURIComponent(photoVersion)}` : ""}`;
   return {
     id: row.id, name: row.name, description: row.description, url: row.url,
     ...(!hidePurchase ? { purchased: Boolean(row.purchased) } : {}),
-    photoUrl: row.photo_key ? `/photos/${row.id}` : null,
+    photoUrl: row.photo_key ? photoUrl : null,
     scope: row.group_id === null ? "shared" : "exchange",
     canManage,
   };
@@ -184,7 +208,7 @@ function wishScope(form: FormData, defaultScope?: GiftItem["scope"]): GiftItem["
 
 export async function mutateGifts(env: Env, userId: string, groupId: string, form: FormData, expectedMemberId: string): Promise<string | null> {
   const intent = form.get("intent");
-  if (!["save-address", "add-child", "link-child", "claim-child", "add-item", "delete-item", "set-purchased", "set-item-scope"].includes(String(intent))) {
+  if (!["save-address", "add-child", "link-child", "claim-child", "add-item", "edit-item", "delete-item", "set-purchased", "set-item-scope"].includes(String(intent))) {
     return null;
   }
   const db = env.DB;
@@ -194,6 +218,11 @@ export async function mutateGifts(env: Env, userId: string, groupId: string, for
   const { id } = self;
   const actor = "EXISTS (SELECT 1 FROM memberships WHERE user_id = ? AND group_id = ? AND id = ?)";
   const actorValues = [userId, groupId, id];
+  const editable = `id = ? AND (group_id IS NULL OR group_id = ?) AND ${actor}
+    AND (owner_id = ? OR EXISTS (
+      SELECT 1 FROM children c JOIN child_exchanges ce ON ce.child_id = c.id
+      WHERE c.id = gift_items.child_id AND ce.group_id = ? AND (gift_items.group_id IS NOT NULL OR c.manager_id = ?)
+    ))`;
   switch (intent) {
     case "save-address": {
       const values = [
@@ -245,9 +274,7 @@ export async function mutateGifts(env: Env, userId: string, groupId: string, for
       return "You can now manage this Little One’s shared list and use it in your other exchanges.";
     }
     case "add-item": {
-      const name = field(form, "name", 140, true);
-      const description = field(form, "description", 1000);
-      const url = productUrl(field(form, "url", 2048));
+      const values = wishFields(form);
       const childId = field(form, "childId", 80) || null;
       const child = childId ? await db.prepare(`SELECT c.manager_id FROM children c JOIN child_exchanges ce ON ce.child_id = c.id
         WHERE c.id = ? AND ce.group_id = ?`).bind(childId, groupId).first<{ manager_id: string | null }>() : null;
@@ -256,19 +283,8 @@ export async function mutateGifts(env: Env, userId: string, groupId: string, for
       const scope = wishScope(form, canShare ? "shared" : "exchange");
       if (scope === "shared" && !canShare) throw new GiftError("Only this Little One’s manager can share wishes across exchanges.");
       const itemId = crypto.randomUUID();
-      const photo = form.get("photo");
-      let key: string | null = null;
-      if (photo instanceof File && (photo.name || photo.size)) {
-        const type = await inspectPhoto(photo);
-        key = `gifts/${itemId}`;
-        await db.prepare("INSERT INTO photo_cleanup (photo_key, due_at) VALUES (?, ?)")
-          .bind(key, Date.now() + 30 * 60 * 1000).run();
-        try {
-          await env.PHOTOS.put(key, photo.stream(), { httpMetadata: { contentType: type } });
-        } catch {
-          throw new GiftError("The photo upload failed. Choose the photo and try again.");
-        }
-      }
+      const photo = selectedPhoto(form);
+      const key = photo ? await uploadPhoto(env, photo, `gifts/${itemId}`) : null;
       const insert = db.prepare(`
         INSERT INTO gift_items (id, group_id, owner_id, child_id, name, description, url, photo_key, created_at)
         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${actor}
@@ -276,7 +292,7 @@ export async function mutateGifts(env: Env, userId: string, groupId: string, for
             SELECT 1 FROM children c JOIN child_exchanges ce ON ce.child_id = c.id
             WHERE c.id = ? AND ce.group_id = ? AND (? = 'exchange' OR c.manager_id = ?)
           ))
-      `).bind(itemId, scope === "shared" ? null : groupId, childId ? null : userId, childId, name, description, url, key, Date.now(),
+      `).bind(itemId, scope === "shared" ? null : groupId, childId ? null : userId, childId, ...values, key, Date.now(),
         ...actorValues, childId, childId, groupId, scope, userId);
       let saved: D1Result;
       if (key) {
@@ -288,19 +304,52 @@ export async function mutateGifts(env: Env, userId: string, groupId: string, for
       if (!saved.meta.changes) throw new GiftError("That wish list changed. Refresh and try again.");
       return "Wish added.";
     }
+    case "edit-item": {
+      const itemId = field(form, "itemId", 80, true);
+      const values = wishFields(form);
+      const target = [itemId, groupId, ...actorValues, userId, groupId, userId];
+      const photo = selectedPhoto(form);
+      if (photo && !await db.prepare(`SELECT 1 FROM gift_items WHERE ${editable}`).bind(...target).first()) {
+        throw new GiftError("That wish is unavailable.");
+      }
+      const key = photo ? await uploadPhoto(env, photo, `gifts/${itemId}/${crypto.randomUUID()}`) : null;
+      const changePhoto = key !== null || form.get("removePhoto") === "yes";
+      const update = db.prepare(`
+        UPDATE gift_items SET name = ?, description = ?, url = ?,
+          photo_key = CASE WHEN ? THEN ? ELSE photo_key END
+        WHERE ${editable}
+      `).bind(...values, Number(changePhoto), key, ...target);
+
+      let result: D1Result;
+      if (changePhoto) {
+        // Queue the previous photo and attach the replacement in the same transaction.
+        const statements = [
+          db.prepare(`
+            INSERT INTO photo_cleanup (photo_key, due_at)
+            SELECT photo_key, ? FROM gift_items WHERE ${editable} AND photo_key IS NOT NULL
+            ON CONFLICT (photo_key) DO UPDATE SET due_at = excluded.due_at
+          `).bind(Date.now(), ...target),
+          update,
+        ];
+        if (key) statements.push(db.prepare(`
+          DELETE FROM photo_cleanup WHERE photo_key = ?
+            AND EXISTS (SELECT 1 FROM gift_items WHERE id = ? AND photo_key = ?)
+        `).bind(key, itemId, key));
+        [, result] = await db.batch(statements);
+      } else {
+        result = await update.run();
+      }
+      if (!result.meta.changes) throw new GiftError("That wish is unavailable.");
+      return "Wish updated.";
+    }
     case "delete-item":
     case "set-item-scope":
     case "set-purchased": {
       const itemId = field(form, "itemId", 80, true);
       let result: D1Result;
       if (intent === "delete-item") {
-        result = await db.prepare(`
-          DELETE FROM gift_items WHERE id = ? AND (group_id IS NULL OR group_id = ?) AND ${actor}
-            AND (owner_id = ? OR EXISTS (
-              SELECT 1 FROM children c JOIN child_exchanges ce ON ce.child_id = c.id
-              WHERE c.id = gift_items.child_id AND ce.group_id = ? AND (gift_items.group_id IS NOT NULL OR c.manager_id = ?)
-            ))
-        `).bind(itemId, groupId, ...actorValues, userId, groupId, userId).run();
+        result = await db.prepare(`DELETE FROM gift_items WHERE ${editable}`)
+          .bind(itemId, groupId, ...actorValues, userId, groupId, userId).run();
       } else if (intent === "set-item-scope") {
         const scope = wishScope(form);
         result = await db.prepare(`UPDATE gift_items SET group_id = ?

@@ -1374,6 +1374,15 @@ address {
   padding-block: .35rem;
 }
 
+.wish-card > .wish-editor {
+  margin: 0;
+  padding-inline: .85rem;
+}
+
+.wish-editor > summary {
+  justify-content: flex-start;
+}
+
 .wish-card-footer {
   display: flex;
   flex-wrap: wrap;

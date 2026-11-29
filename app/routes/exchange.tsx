@@ -59,7 +59,14 @@ export async function action({ request, context, params }: Route.ActionArgs) {
       ?? await mutateGifts(env, user.id, params.groupId, form, memberId)
       ?? await mutateExchange(env.DB, user.id, params.groupId, form, origin, memberId, mailAvailable(env));
     if (values.intent === "delete-group") return redirect("/", 303);
-    return { values: { intent: values.intent, ...(values.childId ? { childId: values.childId } : {}) }, message };
+    return {
+      values: {
+        intent: values.intent,
+        ...(values.childId ? { childId: values.childId } : {}),
+        ...(values.intent === "edit-item" ? { itemId: values.itemId } : {}),
+      },
+      message,
+    };
   } catch (error) {
     if (error instanceof Response) throw error;
     if (error instanceof MembershipChanged) return data({ values: {}, error: error.message }, { status: 409 });

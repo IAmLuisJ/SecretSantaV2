@@ -94,6 +94,28 @@ async function setup(t: TestContext, legacy = false) {
   return { DB, PHOTOS, env, submit, dashboard, item, child, migrate, addPhoto };
 }
 
+test("editing keeps shared wish permissions, visibility, and purchase status", async t => {
+  const { submit, dashboard, item, child } = await setup(t);
+  await submit("alex", "family", "add-child", { name: "Robin", age: "6" });
+  const childId = await child();
+  await submit("alex", "friends", "link-child", { childId });
+  await submit("alex", "family", "add-item", { childId, name: "Train", scope: "shared" });
+  const itemId = await item("Train");
+  await submit("blake", "family", "set-purchased", { itemId, purchased: "yes" });
+  await assert.rejects(submit("blake", "family", "edit-item", { itemId, name: "Other train" }), GiftError);
+  await submit("alex", "friends", "edit-item", { itemId, name: "Wooden train" });
+  const [shared] = (await dashboard("blake", "family")).children[0].items;
+  assert.equal(shared.name, "Wooden train");
+  assert.equal(shared.scope, "shared");
+  assert.equal(shared.purchased, true);
+
+  await submit("alex", "family", "add-item", { childId, name: "Puzzle", scope: "exchange" });
+  const puzzleId = await item("Puzzle");
+  await assert.rejects(submit("alex", "friends", "edit-item", { itemId: puzzleId, name: "Other puzzle" }), GiftError);
+  await submit("blake", "family", "edit-item", { itemId: puzzleId, name: "Wooden puzzle" });
+  assert.equal(await item("Wooden puzzle"), puzzleId);
+});
+
 test("migration preserves legacy wishes, photos, purchases and exchange scopes in populated D1", async t => {
   const { DB, migrate, dashboard, submit } = await setup(t, true);
   await exec(DB, `
