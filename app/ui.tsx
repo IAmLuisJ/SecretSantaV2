@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Form, Link, useLocation, useNavigation, type FormProps } from "react-router";
 import { DrawPartyCountdown, useDrawStatusRefresh } from "./draw-party";
+import { useWishlistRefresh } from "./wishlist-refresh";
 import { elfMailIntents, elfMailPrompts, maxElfMailLength, type ElfMail, type ElfMailMessage } from "./elf-mail";
 import { ChristmasTree, HolidayStar, WrappedGift } from "./holiday-art";
 import { maxPasswordLength, minPasswordLength } from "./password";
@@ -27,7 +28,7 @@ type DashboardProps = {
   values: Values;
 };
 
-type IconName = "arrow" | "gift" | "share" | "copy" | "facebook" | "pin" | "check" | "users" | "mail";
+type IconName = "arrow" | "gift" | "share" | "copy" | "facebook" | "pin" | "check" | "users" | "mail" | "plus" | "undo" | "trash";
 
 function Icon({ name }: { name: IconName }) {
   const shapes: Record<IconName, ReactNode> = {
@@ -39,6 +40,9 @@ function Icon({ name }: { name: IconName }) {
     pin: <><path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 0 1 14 0Z" /><circle cx="12" cy="10" r="2.5" /></>,
     check: <path d="m5 12 4 4L19 6" />,
     users: <><circle cx="9" cy="8" r="3" /><path d="M3 20v-2a6 6 0 0 1 12 0v2m2-15a3 3 0 0 1 0 6m1 3a5 5 0 0 1 3 4v2" /></>,
+    plus: <path d="M12 5v14M5 12h14" />,
+    undo: <><path d="M9 4 4 9l5 5M4 9h10a6 6 0 0 1 0 12h-2" /></>,
+    trash: <><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" /></>,
     mail: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3.5 7 8.5 6 8.5-6" /></>,
   };
   return (
@@ -344,7 +348,7 @@ function fieldsFor(values: Values | undefined, intent: string) {
 
 function WishList({ items, mode, empty, values, resetValues }: {
   items: GiftItem[];
-  mode: "adult" | "child" | "recipient";
+  mode: "adult" | "recipient";
   empty: string;
   values?: Values;
   resetValues?: Values;
@@ -352,48 +356,30 @@ function WishList({ items, mode, empty, values, resetValues }: {
   if (items.length === 0) return <p className="empty-line">{empty}</p>;
 
   return (
-    <ul className="wish-list">
-      {items.map(item => (
-        <li key={item.id} className="wish">
-          {item.photoUrl && <img className="wish-photo" src={item.photoUrl} alt={item.name} loading="lazy" />}
-          <div className="wish-content">
-            <div className="wish-title">
-              <p>{item.name}</p>
-              {mode === "child" && item.purchased && <span className="tag"><Icon name="check" /> Purchased</span>}
-            </div>
-            {item.description && <p className="multiline">{item.description}</p>}
-            {item.url && <a className="product-link" href={item.url} target="_blank" rel="noreferrer">View product <Icon name="arrow" /></a>}
-            {mode !== "recipient" && (
-              <div className="button-row">
-                {mode === "child" && (
-                  <ActionForm intent="set-purchased">
-                    <input type="hidden" name="itemId" value={item.id} />
-                    <input type="hidden" name="purchased" value={item.purchased ? "no" : "yes"} />
-                    <Submit intent="set-purchased" appearance="button-secondary">
-                      {item.purchased ? "Mark as unpurchased" : "Mark as purchased"}
-                    </Submit>
-                  </ActionForm>
-                )}
-                <ActionForm intent="delete-item">
-                  <input type="hidden" name="itemId" value={item.id} />
-                  <Submit intent="delete-item" appearance="button-quiet">Remove wish</Submit>
-                </ActionForm>
-              </div>
-            )}
-          </div>
-          {mode !== "recipient" && <EditWish item={item} values={values} resetValues={resetValues} />}
-        </li>
-      ))}
+    <ul className="wish-list" aria-label={mode === "adult" ? "Your wishes" : "Your recipient’s wishes"}>
+      {items.map(item => <WishCard key={item.id} item={item} mode={mode} values={values} resetValues={resetValues} />)}
     </ul>
   );
 }
 
-function WishFields({ item, values }: { item?: GiftItem; values?: Values }) {
+function WishScopeField({ scope = "shared", child = false }: { scope?: GiftItem["scope"]; child?: boolean }) {
+  return (
+    <label>Show this wish in
+      <select name="scope" defaultValue={scope}>
+        <option value="shared">{child ? "All of this Little One’s exchanges" : "All my exchanges"}</option>
+        <option value="exchange">Only this exchange</option>
+      </select>
+    </label>
+  );
+}
+
+function WishFields({ item, values, children }: { item?: GiftItem; values?: Values; children?: ReactNode }) {
   return (
     <>
       <label>Item name
         <input name="name" defaultValue={values?.name ?? item?.name} maxLength={140} required />
       </label>
+      {children}
       <label>Description <span className="optional">(optional)</span>
         <textarea name="description" rows={2} defaultValue={values?.description ?? item?.description} maxLength={1000} />
       </label>
@@ -436,17 +422,29 @@ function EditWish({ item, values, resetValues }: { item: GiftItem; values?: Valu
   );
 }
 
-function AddWish({ values, resetValues, childId }: { values: Values; resetValues?: Values; childId?: string }) {
+function AddWish({ values, resetValues, childId, canShare = true }: { values: Values; resetValues?: Values; childId?: string; canShare?: boolean }) {
   const submitted = fieldsFor(values, "add-item");
   const fields = (submitted?.childId || undefined) === childId ? submitted : undefined;
   const saved = fieldsFor(resetValues, "add-item");
   const resetOn = (saved?.childId || undefined) === childId ? saved : undefined;
   return (
-    <details className="action-detail" open={Boolean(fields) || undefined}>
-      <summary>Add a wish</summary>
+    <details className="action-detail wish-add" open={Boolean(fields) || undefined}>
+      <summary><Icon name="plus" />Add a wish</summary>
       <ActionForm intent="add-item" upload className="form-stack" resetOn={resetOn}>
         {childId && <input type="hidden" name="childId" value={childId} />}
-        <WishFields values={fields} />
+        <WishFields values={fields}>
+          {canShare ? (
+            <div>
+              <WishScopeField scope={fields?.scope === "exchange" ? "exchange" : "shared"} child={Boolean(childId)} />
+              <p className="field-note">Shared wishes keep the same purchase status across exchanges.</p>
+            </div>
+          ) : (
+            <>
+              <input type="hidden" name="scope" value="exchange" />
+              <p className="field-note">This wish will only appear in this exchange. Their list manager can share wishes across exchanges.</p>
+            </>
+          )}
+        </WishFields>
         <Submit intent="add-item">Add wish</Submit>
       </ActionForm>
     </details>
@@ -741,23 +739,196 @@ function Recipient({ data, values, resetValues, pendingReleaseAt }: Pick<Dashboa
   );
 }
 
-function LittleOnes({ children, values, resetValues }: { children: DashboardData["children"]; values: Values; resetValues?: Values }) {
+function WishSharing({ item, child, canShare }: { item: GiftItem; child: boolean; canShare: boolean }) {
+  return (
+    <div className="wish-sharing">
+      <span className="wish-scope"><Icon name={item.scope === "shared" ? "share" : "gift"} />
+        {item.scope === "shared" ? "Shared across exchanges" : "Only this exchange"}
+      </span>
+      {item.canManage && canShare && (
+        <details className="wish-sharing-editor">
+          <summary>Change sharing<span className="visually-hidden">: {item.name}</span></summary>
+          <ActionForm intent="set-item-scope" className="form-stack">
+            <input type="hidden" name="itemId" value={item.id} />
+            <WishScopeField key={item.scope} scope={item.scope} child={child} />
+            <Submit intent="set-item-scope" appearance="button-secondary">Save sharing</Submit>
+          </ActionForm>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function WishCard({ item, mode, canShare = true, values, resetValues }: {
+  item: GiftItem;
+  mode: "adult" | "child" | "recipient";
+  canShare?: boolean;
+  values?: Values;
+  resetValues?: Values;
+}) {
+  const showPurchases = mode !== "adult";
+  const purchased = showPurchases && item.purchased;
+  return (
+    <li className={`wish-card${purchased ? " is-purchased" : ""}`}>
+      <div className="wish-card-main">
+        <div className="wish-card-image">
+          {item.photoUrl
+            ? <img src={item.photoUrl} alt={item.name} loading="lazy" />
+            : <Icon name="gift" />}
+        </div>
+        <div className="wish-content">
+          <p className="wish-card-name">{item.name}</p>
+          {item.description && <p className="wish-card-description multiline">{item.description}</p>}
+          {item.url && <a className="product-link" href={item.url} target="_blank" rel="noreferrer">View product <Icon name="arrow" /></a>}
+        </div>
+        {item.canManage && <ActionForm intent="delete-item" className="wish-card-remove">
+          <input type="hidden" name="itemId" value={item.id} />
+          <Submit intent="delete-item" appearance="button-quiet">
+            <Icon name="trash" /><span className="visually-hidden">Remove wish: {item.name}</span>
+          </Submit>
+        </ActionForm>}
+      </div>
+      <WishSharing item={item} child={mode === "child"} canShare={canShare} />
+      {item.canManage && <EditWish item={item} values={values} resetValues={resetValues} />}
+      {showPurchases && <div className="wish-card-footer">
+        <span className="wish-card-status">
+          {purchased && <span className="wish-card-status-icon"><Icon name="check" /></span>}
+          {purchased ? "Purchased" : "Available"}
+        </span>
+        <ActionForm intent="set-purchased">
+          <input type="hidden" name="itemId" value={item.id} />
+          <input type="hidden" name="purchased" value={purchased ? "no" : "yes"} />
+          <Submit intent="set-purchased" appearance={purchased ? "button-quiet" : ""}>
+            <Icon name={purchased ? "undo" : "check"} />
+            {purchased ? "Undo" : "Mark as purchased"}
+            <span className="visually-hidden">{purchased ? " purchase" : ""}: {item.name}</span>
+          </Submit>
+        </ActionForm>
+      </div>}
+    </li>
+  );
+}
+
+function ChildWishList({ child, values, resetValues }: { child: DashboardData["children"][number]; values: Values; resetValues?: Values }) {
+  const [filter, setFilter] = useState<"all" | "available" | "purchased">("all");
+  const { state } = useNavigation();
+  const activeFilter = useRef<HTMLButtonElement>(null);
+  const purchaseSubmitted = useRef(false);
+  useEffect(() => {
+    if (state !== "idle" || !purchaseSubmitted.current) return;
+    purchaseSubmitted.current = false;
+    if (resetValues?.intent === "set-purchased") activeFilter.current?.focus({ preventScroll: true });
+  }, [state, child.items, resetValues]);
+  const purchased = child.items.filter(item => item.purchased).length;
+  const available = child.items.length - purchased;
+  const visibleItems = child.items
+    .filter(item => filter === "all" || (filter === "purchased" ? item.purchased : !item.purchased))
+    .sort((first, second) => Number(first.purchased) - Number(second.purchased));
+  const filters = [
+    { value: "all", label: "All", count: child.items.length },
+    { value: "available", label: "Available", count: available },
+    { value: "purchased", label: "Purchased", count: purchased },
+  ] as const;
+
+  return (
+    <li className="child" aria-labelledby={`child-name-${child.id}`} onSubmitCapture={event => {
+      if (event.target instanceof HTMLFormElement && new FormData(event.target).get("intent") === "set-purchased") {
+        purchaseSubmitted.current = true;
+      }
+    }}>
+      <div className="child-header">
+        <div className="child-identity">
+          <span className="child-initial" aria-hidden="true">{Array.from(child.name.trim())[0]}</span>
+          <div>
+            <h3 id={`child-name-${child.id}`}>{child.name}</h3>
+            <p className="section-note">Age {child.age}</p>
+          </div>
+        </div>
+        {child.items.length > 0 && (
+          <div className={`child-progress${available === 0 ? " is-complete" : ""}`}>
+            <p aria-live="polite" aria-atomic="true">
+              {available === 0 ? <><Icon name="check" />All {purchased} {purchased === 1 ? "gift" : "gifts"} purchased</>
+                : <><strong>{purchased} of {child.items.length}</strong> purchased</>}
+            </p>
+            <progress value={purchased} max={child.items.length} aria-label={`Gifts purchased for ${child.name}`} />
+          </div>
+        )}
+      </div>
+      {child.items.length > 0 && (
+        <div className="wish-filters" role="group" aria-label={`Filter ${child.name}’s wishes`}>
+          {filters.map(({ value, label, count }) => (
+            <button key={value} ref={filter === value ? activeFilter : undefined} type="button" aria-pressed={filter === value} aria-controls={`child-wishes-${child.id}`} onClick={() => setFilter(value)}>
+              {label}<span>{count}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <div id={`child-wishes-${child.id}`}>
+        {visibleItems.length > 0 ? (
+          <ul className="child-wishes" aria-label={`${child.name}’s ${filter === "all" ? "" : `${filter} `}wishes`}>
+            {visibleItems.map(item => <WishCard key={item.id} item={item} mode="child" canShare={child.canManage} values={values} resetValues={resetValues} />)}
+          </ul>
+        ) : (
+          <div className="child-wishes-empty">
+            <Icon name={filter === "available" && child.items.length > 0 ? "check" : "gift"} />
+            <p>{child.items.length === 0 ? "No wishes yet."
+              : filter === "available" ? "Every wish is taken care of."
+              : "No gifts purchased yet."}</p>
+            <span>{child.items.length === 0 ? `Add a wish to help the group find a gift for ${child.name}.`
+              : filter === "available" ? "You can still add another wish below."
+              : "Choose an available wish and mark it when you’ve bought it."}</span>
+          </div>
+        )}
+      </div>
+      <AddWish values={values} resetValues={resetValues} childId={child.id} canShare={child.canManage} />
+      {child.canClaim && (
+        <details className="action-detail">
+          <summary>Use this list in other exchanges</summary>
+          <p>This list was created before shared wish lists. Choose to manage it, then reuse this Little One in your other exchanges.</p>
+          <ActionForm intent="claim-child">
+            <input type="hidden" name="childId" value={child.id} />
+            <Submit intent="claim-child" appearance="button-secondary">Manage shared list</Submit>
+          </ActionForm>
+        </details>
+      )}
+    </li>
+  );
+}
+
+function LittleOnes({ children, reusableChildren, values, resetValues }: {
+  children: DashboardData["children"];
+  reusableChildren: DashboardData["reusableChildren"];
+  values: Values;
+  resetValues?: Values;
+}) {
   const fields = fieldsFor(values, "add-child");
+  const linkFields = fieldsFor(values, "link-child");
   return (
     <section className="dashboard-section" id="little-ones" aria-labelledby="little-ones-heading" tabIndex={-1}>
       <SectionHeading id="little-ones-heading" icon="users" title="Little Ones">
-        Group members can add or edit wishes and mark gifts as purchased.
+        Find a gift for each little one. Shared wishes track purchases across their exchanges.
       </SectionHeading>
       {children.length === 0 && <p className="empty-line">Add a child to start their wish list.</p>}
       <ul className="child-list">
         {children.map(child => (
-          <li className="child" key={child.id}>
-            <h3>{child.name} <span className="section-note">Age {child.age}</span></h3>
-            <WishList items={child.items} mode="child" empty="No wishes yet." values={values} resetValues={resetValues} />
-            <AddWish values={values} resetValues={resetValues} childId={child.id} />
-          </li>
+          <ChildWishList key={child.id} child={child} values={values} resetValues={resetValues} />
         ))}
       </ul>
+      {reusableChildren.length > 0 && (
+        <details className="action-detail" open={Boolean(linkFields) || undefined}>
+          <summary>Use an existing Little One</summary>
+          <p>Bring their shared wishes into this exchange. Wishes kept in another exchange stay there.</p>
+          <ActionForm intent="link-child" className="form-stack">
+            <label>Little One
+              <select name="childId" defaultValue={linkFields?.childId ?? ""} required>
+                <option value="" disabled>Choose a Little One</option>
+                {reusableChildren.map(child => <option key={child.id} value={child.id}>{child.name} (age {child.age})</option>)}
+              </select>
+            </label>
+            <Submit intent="link-child" appearance="button-secondary">Use this Little One</Submit>
+          </ActionForm>
+        </details>
+      )}
       <details className="action-detail" open={Boolean(fields) || undefined}>
         <summary>Add a child</summary>
         <ActionForm intent="add-child" className="form-stack" resetOn={fieldsFor(resetValues, "add-child")}>
@@ -1093,7 +1264,7 @@ function Organizer({ data, values, resetValues, drawLocked }: {
       {season && <SantaGuessControls season={season} drawPending={drawLocked} />}
       <details className="action-detail danger-detail" open={Boolean(fieldsFor(values, "delete-group")) || undefined}>
         <summary>Delete group</summary>
-        <p>This permanently deletes the group, its exchanges, addresses, and wish lists.</p>
+        <p>This permanently deletes the group, its exchanges, addresses, and exchange-specific wishes. Shared wishes remain in your other exchanges.</p>
         <ActionForm intent="delete-group" className="form-stack">
           <input type="hidden" name="groupId" value={data.exchange.group.id} />
           <label className="check-line">
@@ -1112,13 +1283,14 @@ export function Dashboard({ data, message, error, values: submitted }: Dashboard
   const releaseAt = season?.drawReleaseAt;
   const pendingReleaseAt = releaseAt != null && releaseAt > readAt ? releaseAt : null;
   useDrawStatusRefresh(Boolean(season && !season.drawId), pendingReleaseAt !== null);
+  useWishlistRefresh();
   const inbox = data.elfMail.fromSanta;
   const organizer = self.role === "organizer";
   const values = error ? submitted : {};
   const resetValues = message ? submitted : undefined;
   const feedback = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (error || message) feedback.current?.focus();
+    if (error || (message && submitted.intent !== "set-purchased")) feedback.current?.focus();
   }, [error, message, submitted]);
 
   return (
@@ -1161,14 +1333,15 @@ export function Dashboard({ data, message, error, values: submitted }: Dashboard
             <div className="dashboard-columns">
               <section className="dashboard-section" id="wish-list" aria-labelledby="wish-list-heading" tabIndex={-1}>
                 <SectionHeading id="wish-list-heading" icon="gift" title="My wish list">
-                  Your assigned giver can see your latest wishes here.{season?.codenameMode && " Keep names and other clues out of your wishes, links, and photos."}
+                  Share wishes across your exchanges, or keep a wish just for this one. Only assigned givers see your purchase status.{season?.codenameMode && " Keep names and other clues out of your wishes, links, and photos."}
                 </SectionHeading>
                 <WishList items={data.items} mode="adult" empty="Add a wish to give your Secret Santa an idea."
                   values={values} resetValues={resetValues} />
                 <AddWish values={values} resetValues={resetValues} />
                 <AddressEditor address={data.address} values={values} resetValues={resetValues} />
+                <p className="section-note"><Link to="/wishlist-reminders">Manage wishlist email reminders</Link></p>
               </section>
-              <LittleOnes children={data.children} values={values} resetValues={resetValues} />
+              <LittleOnes children={data.children} reusableChildren={data.reusableChildren} values={values} resetValues={resetValues} />
             </div>
             <Invitations group={group} inviteUrl={data.inviteUrl} mailEnabled={data.mailEnabled} values={values} resetValues={resetValues} />
             {organizer && <Organizer data={data} values={values} resetValues={resetValues} drawLocked={pendingReleaseAt !== null} />}
