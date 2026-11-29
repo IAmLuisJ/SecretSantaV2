@@ -1127,6 +1127,15 @@ address {
   padding-inline: 0;
 }
 
+.wish > .wish-editor {
+  grid-column: 1 / -1;
+  margin-top: 0;
+}
+
+.wish-editor > summary {
+  justify-content: flex-start;
+}
+
 .child {
   margin-top: 1rem;
   padding-top: .8rem;
@@ -1140,7 +1149,7 @@ address {
   align-items: baseline;
 }
 
-.child .action-detail {
+.child > .action-detail {
   border-top: none;
   margin-top: .2rem;
 }

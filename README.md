@@ -7,7 +7,7 @@ A mobile-first gift exchange for friends and family. Create a group, invite your
 ## How an exchange works
 
 - Share an invitation link or group code. One account can organize some groups and participate in others. Switch between them in **My exchanges**.
-- Maintain a wish list with links and photos, and add a mailing address if you want your assigned giver to have it. **Little Ones** gives the group a shared list for children's wishes and lets members track purchases separately from the adult draw.
+- Add and edit wishes with links and photos in **My wish list**. You can also share a mailing address with your assigned giver. In **Little Ones**, group members can add and edit children's wishes and track purchases separately from the adult draw.
 - The organizer sets the adult roster and can block pairs in both directions. Each adult on the roster gives and receives once. The draw rules exclude self-matches and each giver's recipient from the last completed exchange.
 - Publish matches immediately or set a **Draw Party** release time. The dashboard counts down and keeps match details private until release. Each participant can then select **Unwrap match** to see their own recipient and the recipient's wishes.
 - Enable **codename mode** before the first draw to show nicknames for matches and hide mailing addresses. Participants can label gifts with their match's codename.

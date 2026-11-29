@@ -86,6 +86,27 @@ export async function inspectPhoto(file: File): Promise<string> {
   return type;
 }
 
+function wishFields(form: FormData): [string, string, string] {
+  return [field(form, "name", 140, true), field(form, "description", 1000), productUrl(field(form, "url", 2048))];
+}
+
+function selectedPhoto(form: FormData): File | null {
+  const photo = form.get("photo");
+  return photo instanceof File && (photo.name || photo.size) ? photo : null;
+}
+
+async function uploadPhoto(env: Env, photo: File, key: string): Promise<string> {
+  const type = await inspectPhoto(photo);
+  await env.DB.prepare("INSERT INTO photo_cleanup (photo_key, due_at) VALUES (?, ?)")
+    .bind(key, Date.now() + 30 * 60 * 1000).run();
+  try {
+    await env.PHOTOS.put(key, photo.stream(), { httpMetadata: { contentType: type } });
+  } catch {
+    throw new GiftError("The photo upload failed. Choose the photo and try again.");
+  }
+  return key;
+}
+
 const latestRecipient = (viewerId: "?" | "m.id") => `
   SELECT a.recipient_id
   FROM memberships viewer
@@ -108,10 +129,13 @@ type ItemRow = Omit<GiftItem, "photoUrl" | "purchased"> & {
 };
 
 function giftItem(row: ItemRow): GiftItem {
+  // Replacements append a version to the storage key so the browser reloads the image.
+  const photoVersion = row.photo_key?.split("/")[2];
+  const photoUrl = `/photos/${row.id}${photoVersion ? `?v=${encodeURIComponent(photoVersion)}` : ""}`;
   return {
     id: row.id, name: row.name, description: row.description, url: row.url,
     purchased: Boolean(row.purchased),
-    photoUrl: row.photo_key ? `/photos/${row.id}` : null,
+    photoUrl: row.photo_key ? photoUrl : null,
   };
 }
 
@@ -156,7 +180,7 @@ export async function getDashboard(
 
 export async function mutateGifts(env: Env, userId: string, groupId: string, form: FormData, expectedMemberId: string): Promise<string | null> {
   const intent = form.get("intent");
-  if (!["save-address", "add-child", "add-item", "delete-item", "set-purchased"].includes(String(intent))) {
+  if (!["save-address", "add-child", "add-item", "edit-item", "delete-item", "set-purchased"].includes(String(intent))) {
     return null;
   }
   const db = env.DB;
@@ -190,37 +214,67 @@ export async function mutateGifts(env: Env, userId: string, groupId: string, for
       return "Little One added.";
     }
     case "add-item": {
-      const name = field(form, "name", 140, true);
-      const description = field(form, "description", 1000);
-      const url = productUrl(field(form, "url", 2048));
+      const values = wishFields(form);
       const childId = field(form, "childId", 80) || null;
       if (childId && !await db.prepare("SELECT 1 FROM children WHERE id = ? AND group_id = ?").bind(childId, groupId).first()) {
         throw new GiftError("That wish list is unavailable.");
       }
       const itemId = crypto.randomUUID();
-      const photo = form.get("photo");
-      let key: string | null = null;
-      if (photo instanceof File && (photo.name || photo.size)) {
-        const type = await inspectPhoto(photo);
-        key = `gifts/${itemId}`;
-        await db.prepare("INSERT INTO photo_cleanup (photo_key, due_at) VALUES (?, ?)")
-          .bind(key, Date.now() + 30 * 60 * 1000).run();
-        try {
-          await env.PHOTOS.put(key, photo.stream(), { httpMetadata: { contentType: type } });
-        } catch {
-          throw new GiftError("The photo upload failed. Choose the photo and try again.");
-        }
-      }
+      const photo = selectedPhoto(form);
+      const key = photo ? await uploadPhoto(env, photo, `gifts/${itemId}`) : null;
       const insert = db.prepare(`
         INSERT INTO gift_items (id, group_id, owner_id, child_id, name, description, url, photo_key, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).bind(itemId, groupId, childId ? null : id, childId, name, description, url, key, Date.now());
+      `).bind(itemId, groupId, childId ? null : id, childId, ...values, key, Date.now());
       if (key) {
         await db.batch([insert, db.prepare("DELETE FROM photo_cleanup WHERE photo_key = ?").bind(key)]);
       } else {
         await insert.run();
       }
       return "Wish added.";
+    }
+    case "edit-item": {
+      const itemId = field(form, "itemId", 80, true);
+      const values = wishFields(form);
+      const editable = `id = ? AND group_id = ? AND EXISTS (
+        SELECT 1 FROM memberships m
+        WHERE m.id = ? AND m.group_id = gift_items.group_id AND m.user_id = ?
+          AND (m.id = gift_items.owner_id OR gift_items.child_id IS NOT NULL)
+      )`;
+      const target = [itemId, groupId, id, userId];
+      const photo = selectedPhoto(form);
+      if (photo && !await db.prepare(`SELECT 1 FROM gift_items WHERE ${editable}`).bind(...target).first()) {
+        throw new GiftError("That wish is unavailable.");
+      }
+      const key = photo ? await uploadPhoto(env, photo, `gifts/${itemId}/${crypto.randomUUID()}`) : null;
+      const changePhoto = key !== null || form.get("removePhoto") === "yes";
+      const update = db.prepare(`
+        UPDATE gift_items SET name = ?, description = ?, url = ?,
+          photo_key = CASE WHEN ? THEN ? ELSE photo_key END
+        WHERE ${editable}
+      `).bind(...values, Number(changePhoto), key, ...target);
+
+      let result: D1Result;
+      if (changePhoto) {
+        // Queue the previous photo and attach the replacement in the same transaction.
+        const statements = [
+          db.prepare(`
+            INSERT INTO photo_cleanup (photo_key, due_at)
+            SELECT photo_key, ? FROM gift_items WHERE ${editable} AND photo_key IS NOT NULL
+            ON CONFLICT (photo_key) DO UPDATE SET due_at = excluded.due_at
+          `).bind(Date.now(), ...target),
+          update,
+        ];
+        if (key) statements.push(db.prepare(`
+          DELETE FROM photo_cleanup WHERE photo_key = ?
+            AND EXISTS (SELECT 1 FROM gift_items WHERE id = ? AND photo_key = ?)
+        `).bind(key, itemId, key));
+        [, result] = await db.batch(statements);
+      } else {
+        result = await update.run();
+      }
+      if (!result.meta.changes) throw new GiftError("That wish is unavailable.");
+      return "Wish updated.";
     }
     case "delete-item":
     case "set-purchased": {

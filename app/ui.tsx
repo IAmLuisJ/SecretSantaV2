@@ -342,10 +342,12 @@ function fieldsFor(values: Values | undefined, intent: string) {
   return values?.intent === intent ? values : undefined;
 }
 
-function WishList({ items, mode, empty }: {
+function WishList({ items, mode, empty, values, resetValues }: {
   items: GiftItem[];
   mode: "adult" | "child" | "recipient";
   empty: string;
+  values?: Values;
+  resetValues?: Values;
 }) {
   if (items.length === 0) return <p className="empty-line">{empty}</p>;
 
@@ -379,9 +381,58 @@ function WishList({ items, mode, empty }: {
               </div>
             )}
           </div>
+          {mode !== "recipient" && <EditWish item={item} values={values} resetValues={resetValues} />}
         </li>
       ))}
     </ul>
+  );
+}
+
+function WishFields({ item, values }: { item?: GiftItem; values?: Values }) {
+  return (
+    <>
+      <label>Item name
+        <input name="name" defaultValue={values?.name ?? item?.name} maxLength={140} required />
+      </label>
+      <label>Description <span className="optional">(optional)</span>
+        <textarea name="description" rows={2} defaultValue={values?.description ?? item?.description} maxLength={1000} />
+      </label>
+      <label>Product link <span className="optional">(optional)</span>
+        <input name="url" inputMode="url" autoCapitalize="off" spellCheck={false} defaultValue={values?.url ?? item?.url} maxLength={2048} />
+      </label>
+      <label>{item?.photoUrl ? "Replace photo" : "Photo"} <span className="optional">(optional)</span>
+        <input name="photo" type="file" accept="image/jpeg,image/png,image/gif" />
+        <span className="field-note">Choose a JPG, PNG, or GIF up to 5 MB.</span>
+      </label>
+      {item?.photoUrl && (
+        <label className="check-line">
+          <input type="checkbox" name="removePhoto" value="yes" defaultChecked={values?.removePhoto === "yes"} />
+          <span>Remove current photo</span>
+        </label>
+      )}
+    </>
+  );
+}
+
+function EditWish({ item, values, resetValues }: { item: GiftItem; values?: Values; resetValues?: Values }) {
+  const details = useRef<HTMLDetailsElement>(null);
+  const submitted = fieldsFor(values, "edit-item");
+  const fields = submitted?.itemId === item.id ? submitted : undefined;
+  const saved = fieldsFor(resetValues, "edit-item");
+  const resetOn = saved?.itemId === item.id ? saved : undefined;
+  useEffect(() => {
+    if (resetOn && details.current) details.current.open = false;
+  }, [resetOn]);
+
+  return (
+    <details ref={details} className="action-detail wish-editor" open={Boolean(fields) || undefined}>
+      <summary aria-label={`Edit wish “${item.name}”`}>Edit wish</summary>
+      <ActionForm intent="edit-item" upload className="form-stack" resetOn={resetOn}>
+        <input type="hidden" name="itemId" value={item.id} />
+        <WishFields item={item} values={fields} />
+        <Submit intent="edit-item">Save wish</Submit>
+      </ActionForm>
+    </details>
   );
 }
 
@@ -395,19 +446,7 @@ function AddWish({ values, resetValues, childId }: { values: Values; resetValues
       <summary>Add a wish</summary>
       <ActionForm intent="add-item" upload className="form-stack" resetOn={resetOn}>
         {childId && <input type="hidden" name="childId" value={childId} />}
-        <label>Item name
-          <input name="name" defaultValue={fields?.name} maxLength={140} required />
-        </label>
-        <label>Description <span className="optional">(optional)</span>
-          <textarea name="description" rows={2} defaultValue={fields?.description} maxLength={1000} />
-        </label>
-        <label>Product link <span className="optional">(optional)</span>
-          <input name="url" inputMode="url" autoCapitalize="off" spellCheck={false} defaultValue={fields?.url} maxLength={2048} />
-        </label>
-        <label>Photo <span className="optional">(optional)</span>
-          <input name="photo" type="file" accept="image/jpeg,image/png,image/gif" />
-          <span className="field-note">Choose a JPG, PNG, or GIF up to 5 MB.</span>
-        </label>
+        <WishFields values={fields} />
         <Submit intent="add-item">Add wish</Submit>
       </ActionForm>
     </details>
@@ -707,14 +746,14 @@ function LittleOnes({ children, values, resetValues }: { children: DashboardData
   return (
     <section className="dashboard-section" id="little-ones" aria-labelledby="little-ones-heading" tabIndex={-1}>
       <SectionHeading id="little-ones-heading" icon="users" title="Little Ones">
-        Everyone in the group can add wishes and mark gifts as purchased.
+        Group members can add or edit wishes and mark gifts as purchased.
       </SectionHeading>
       {children.length === 0 && <p className="empty-line">Add a child to start their wish list.</p>}
       <ul className="child-list">
         {children.map(child => (
           <li className="child" key={child.id}>
             <h3>{child.name} <span className="section-note">Age {child.age}</span></h3>
-            <WishList items={child.items} mode="child" empty="No wishes yet." />
+            <WishList items={child.items} mode="child" empty="No wishes yet." values={values} resetValues={resetValues} />
             <AddWish values={values} resetValues={resetValues} childId={child.id} />
           </li>
         ))}
@@ -1124,7 +1163,8 @@ export function Dashboard({ data, message, error, values: submitted }: Dashboard
                 <SectionHeading id="wish-list-heading" icon="gift" title="My wish list">
                   Your assigned giver can see your latest wishes here.{season?.codenameMode && " Keep names and other clues out of your wishes, links, and photos."}
                 </SectionHeading>
-                <WishList items={data.items} mode="adult" empty="Add a wish to give your Secret Santa an idea." />
+                <WishList items={data.items} mode="adult" empty="Add a wish to give your Secret Santa an idea."
+                  values={values} resetValues={resetValues} />
                 <AddWish values={values} resetValues={resetValues} />
                 <AddressEditor address={data.address} values={values} resetValues={resetValues} />
               </section>

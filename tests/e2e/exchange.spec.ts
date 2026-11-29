@@ -127,6 +127,82 @@ async function addressAndWish(page: Page, name: string) {
   await expect(wishes.getByText(`${name} wish`, { exact: true })).toBeVisible();
 }
 
+test("owners can edit their wishes and assigned givers can view the updates", async ({ page, browser }) => {
+  await signIn(page, "/", `wish-owner-${randomUUID()}@example.test`);
+  await page.getByLabel("Group name").fill("Wish edits");
+  await page.getByLabel("Your display name").fill("Host");
+  await page.getByRole("button", { name: "Create group" }).click();
+  const invite = await page.getByLabel("Invitation link").inputValue();
+  await addressAndWish(page, "Host");
+  const wish = page.locator("#wish-list .wish");
+  const originalPhoto = (await wish.locator("img").getAttribute("src"))!;
+  const edit = wish.getByText("Edit wish", { exact: true });
+  const name = wish.getByLabel("Item name");
+  const save = wish.getByRole("button", { name: "Save wish" });
+  await edit.click();
+  await expect(name).toHaveValue("Host wish");
+  await expect(wish.getByLabel("Product link")).toHaveValue("https://example.com/gift");
+  await name.fill("Warm scarf");
+  await wish.getByLabel("Description").fill("Green wool");
+  await wish.getByLabel("Product link").fill("invalid link");
+  await save.click();
+  await expect(page.getByRole("alert")).toHaveText("Enter a valid product link.");
+  await expect(name).toHaveValue("Warm scarf");
+  await expect(wish.getByText("Host wish", { exact: true })).toBeVisible();
+
+  await wish.getByLabel("Product link").fill("example.com/scarf");
+  await save.click();
+  await expect(wish.getByText("Warm scarf", { exact: true })).toBeVisible();
+  await expect(wish.getByRole("link", { name: "View product" })).toHaveAttribute("href", "https://example.com/scarf");
+  await expect(wish.locator("img")).toHaveAttribute("src", originalPhoto);
+  await expect(save).toBeHidden();
+
+  await edit.click();
+  await expect(wish.getByLabel("Description")).toHaveValue("Green wool");
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+  await wish.locator('input[type="file"]').setInputFiles({ name: "scarf.gif", mimeType: "image/gif", buffer: gif });
+  await save.click();
+  await expect(wish.locator("img")).not.toHaveAttribute("src", originalPhoto);
+  const replacement = (await wish.locator("img").getAttribute("src"))!;
+  expect(await (await page.request.get(replacement)).body()).toEqual(gif);
+  await expect(save).toBeHidden();
+
+  const context = await browser.newContext({ baseURL: origin });
+  try {
+    const giver = await context.newPage();
+    await signIn(giver, invite, `wish-giver-${randomUUID()}@example.test`);
+    await giver.getByLabel("Your display name").fill("Giver");
+    await giver.getByRole("button", { name: "Join group" }).click();
+    await expect(giver).toHaveURL(page.url());
+    await page.reload();
+    await page.getByRole("button", { name: "Draw names", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Redraw names" })).toBeVisible();
+    await giver.reload();
+    const match = giver.locator("#recipient");
+    await match.getByText("Unwrap match", { exact: true }).click();
+    await expect(match.getByText("Warm scarf", { exact: true })).toBeVisible();
+    await expect(match.getByText("Edit wish", { exact: true })).toHaveCount(0);
+    expect((await giver.request.get(replacement)).status()).toBe(200);
+    const actingMembershipId = await giver.locator('input[name="actingMembershipId"]').first().inputValue();
+    const itemId = new URL(replacement, origin).pathname.split("/").at(-1)!;
+    const denied = await giver.request.post(giver.url(), {
+      headers: { Origin: origin }, form: { intent: "edit-item", actingMembershipId, itemId, name: "Other wish" },
+    });
+    expect(denied.status()).toBe(400);
+
+    await edit.click();
+    await wish.getByLabel("Product link").clear();
+    await wish.getByLabel("Remove current photo").check();
+    await save.click();
+    await expect(wish.locator("img")).toHaveCount(0);
+    await expect(wish.getByRole("link", { name: "View product" })).toHaveCount(0);
+    await expect(wish.getByText("Warm scarf", { exact: true })).toBeVisible();
+    expect((await giver.request.get(replacement)).status()).toBe(404);
+  } finally {
+    await context.close();
+  }
+});
+
 test("a Draw Party counts down and unlocks the private match for live and late arrivals", async ({ page, browser }) => {
   test.setTimeout(120_000);
   const organizerName = "Draw Party Host";
@@ -539,10 +615,16 @@ test("a mobile group runs two private annual exchanges and shares Little Ones gi
     expect(stale.status()).toBe(409);
     await bailey.getByRole("button", { name: "Mark as purchased" }).click();
     await expect(bailey.getByRole("button", { name: "Mark as unpurchased" })).toBeVisible();
+    const sharedWish = bailey.locator("#little-ones .wish");
+    await sharedWish.getByText("Edit wish", { exact: true }).click();
+    await sharedWish.getByLabel("Item name").fill("Wooden train set");
+    await sharedWish.getByRole("button", { name: "Save wish" }).click();
+    await expect(sharedWish.getByText("Wooden train set", { exact: true })).toBeVisible();
     await bailey.getByRole("button", { name: "Mark as unpurchased" }).click();
     await expect(bailey.getByRole("button", { name: "Mark as purchased" })).toBeVisible();
 
     await page.reload();
+    await expect(child.getByText("Wooden train set", { exact: true })).toBeVisible();
     await page.getByText("Block a pair", { exact: true }).click();
     await page.getByLabel("First adult").selectOption({ label: "Alex" });
     await page.getByLabel("Second adult").selectOption({ label: "Bailey" });
